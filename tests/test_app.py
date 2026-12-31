@@ -20,6 +20,14 @@ def test_home_page_loads(client):
     assert b"notes app" in response.data
 
 
+def test_home_page_shows_version(client, monkeypatch):
+    monkeypatch.setenv("APP_VERSION", "v1.2.0")
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b"v1.2.0" in response.data
+    assert b"/version" in response.data
+
+
 def test_health_without_redis(client):
     response = client.get("/health")
     assert response.status_code == 200
