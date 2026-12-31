@@ -64,11 +64,103 @@ The app reads its settings from environment variables:
 
 ## What is not here yet
 
-- No `Dockerfile`, `.dockerignore` or `compose.yaml` (Task 3)
 - No release workflow yet (Task 4)
 - No Kubernetes or Terraform files (Tasks 5 and 6)
 
 You write these yourself. Never commit passwords, tokens or a real `.env` file.
+
+## Run it with Docker Compose
+
+The app and Redis each run in their own container inside the same Compose project network.
+The `app` container serves the Flask notes API on port `8000`, and the `redis` container stores the
+visit counter in `/data`. Because Compose provides service-name DNS on the shared network, the app
+connects to Redis using the hostname `redis` (`redis://redis:6379/0`), while Redis keeps its port
+closed to the host machine.
+
+### Architecture overview
+
+- **`Dockerfile`**: Builds a small image from `python:3.13-slim`, sets `PYTHONDONTWRITEBYTECODE=1`
+  and `UNBUFFERED=1`, creates the non-root user `appuser`, installs only production dependencies
+  from `requirements.txt` (before copying `app.py` to maximize Docker layer caching), exposes port
+  `8000`, and runs `python app.py` as `appuser`.
+- **`.dockerignore`**: Keeps `.git`, `.github`, virtual environments (`.venv`, `venv`), Python
+  bytecode, test/coverage output (`.pytest_cache`, `.coverage`, `htmlcov`), and `.env` out of the
+  build context so images stay small and never contain secrets.
+- **`compose.yaml`**: Runs `app` (with `init: true` for clean signal handling, port `"8000:8000"`,
+  `env_file: .env`, health check, and `depends_on` Redis health) alongside `redis:8-alpine` (with
+  `redis-server --save 60 1 --loglevel warning`, health check, and named volume `redis-data:/data`).
+
+### Before the first run
+
+Copy `.env.example` to `.env` before starting Compose:
+
+```bash
+cp .env.example .env
+```
+
+`.env` is listed in both `.gitignore` and `.dockerignore`, so real settings and secrets are never
+committed to Git or copied into a Docker image.
+
+### Commands
+
+| Command | Purpose |
+|---|---|
+| `docker compose up --build -d` | Build and start containers in the background |
+| `docker compose ps` | Check container state and health |
+| `docker compose logs app` | View application logs |
+| `docker compose logs redis` | View Redis logs |
+| `docker compose exec app sh` | Open a shell inside the running app container |
+| `docker compose config` | Validate and print the resolved Compose configuration |
+| `docker compose down` | Stop and remove containers and network (keeps volumes) |
+| `docker compose down --volumes` | Stop containers and delete named volumes (`redis-data`) |
+| `docker image ls` | List Docker images and their sizes |
+
+### Application URLs
+
+- Home page: http://localhost:8000/
+- About page: http://localhost:8000/about
+- Health check: http://localhost:8000/health
+- Version: http://localhost:8000/version
+- Visit counter: http://localhost:8000/visits
+- Notes API: http://localhost:8000/api/notes
+
+### Settings
+
+| Setting | Example value | What it is for |
+|---|---|---|
+| `REDIS_URL` | `redis://redis:6379/0` | Connection URL for the Redis service on the Compose network |
+| `APP_VERSION` | `dev` | Release number returned by `/version` and shown on `/` |
+
+### Health checks and start order
+
+- **Redis health check**: Runs `redis-cli ping` every 5s (timeout 3s, 5 retries) and expects `PONG`.
+- **App health check**: Uses Python's `urllib.request.urlopen("http://localhost:8000/health", timeout=2)`
+  every 10s (timeout 3s, 3 retries, 10s start period) so no `curl` binary is needed in the slim image.
+- **Start order**: `depends_on` with `condition: service_healthy` makes Compose wait until `redis`
+  reports healthy before starting `app`.
+
+> Screenshot placeholder: add a real screenshot of `docker compose ps` showing both `app` and
+> `redis` as `healthy`.
+
+### The visit counter survives a restart
+
+Add three real screenshots of `http://localhost:8000/visits` showing `storage: redis`:
+
+1. After refreshing `/visits` multiple times. *(Screenshot pending — capture after running Docker.)*
+2. After `docker compose down` and `docker compose up -d`: the count continues from its previous
+   value. *(Screenshot pending — capture after running Docker.)*
+3. After `docker compose down --volumes` and `docker compose up -d`: the count resets to `1`.
+   *(Screenshot pending — capture after running Docker.)*
+
+The counter survives `docker compose down` because Redis stores snapshots in `/data`, which is
+backed by the named volume `redis-data` outside the container lifecycle. Adding `--volumes`
+deletes `redis-data`, so Redis starts empty and the counter begins again at `1`.
+
+### The image
+
+- Expected `docker run --rm notes-app whoami`: `appuser` (the app runs as a non-root user to limit
+  impact if the process is ever compromised).
+- Image size (`docker image ls notes-app`): *(Pending — record after building the image with Docker.)*
 
 ## Team workflow
 
