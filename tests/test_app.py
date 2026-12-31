@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock
+
 import pytest
 
 from app import create_app
@@ -66,3 +68,48 @@ def test_about_page_loads(client):
     response = client.get("/about")
     assert response.status_code == 200
     assert b"About this app" in response.data
+
+
+def test_health_with_redis_connected(client, monkeypatch):
+    fake_redis = MagicMock()
+    monkeypatch.setattr("app.redis_client", lambda: fake_redis)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok", "redis": "connected"}
+    fake_redis.ping.assert_called_once()
+
+
+def test_health_with_redis_unavailable(client, monkeypatch):
+    fake_redis = MagicMock()
+    fake_redis.ping.side_effect = ConnectionError("redis down")
+    monkeypatch.setattr("app.redis_client", lambda: fake_redis)
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.get_json() == {"status": "ok", "redis": "unavailable"}
+
+
+def test_visits_use_redis_when_available(client, monkeypatch):
+    fake_redis = MagicMock()
+    fake_redis.incr.side_effect = [1, 2]
+    monkeypatch.setattr("app.redis_client", lambda: fake_redis)
+
+    first = client.get("/visits").get_json()
+    second = client.get("/visits").get_json()
+
+    assert first == {"storage": "redis", "visits": 1}
+    assert second == {"storage": "redis", "visits": 2}
+    assert fake_redis.incr.call_count == 2
+
+
+def test_visits_fall_back_to_memory_when_redis_fails(client, monkeypatch):
+    fake_redis = MagicMock()
+    fake_redis.incr.side_effect = ConnectionError("secret host details")
+    monkeypatch.setattr("app.redis_client", lambda: fake_redis)
+
+    response = client.get("/visits")
+    data = response.get_json()
+
+    assert response.status_code == 200
+    assert data["visits"] == 1
+    assert data["storage"].startswith("memory")
+    assert "secret host details" not in response.get_data(as_text=True)
