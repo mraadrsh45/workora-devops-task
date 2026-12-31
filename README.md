@@ -64,7 +64,6 @@ The app reads its settings from environment variables:
 
 ## What is not here yet
 
-- No release workflow yet (Task 4)
 - No Kubernetes or Terraform files (Tasks 5 and 6)
 
 You write these yourself. Never commit passwords, tokens or a real `.env` file.
@@ -232,3 +231,74 @@ Temporarily lowering `MAX_NOTE_LENGTH` from `200` to `100` in `app.py` caused `P
 ### The required check
 
 The `Protect Main` ruleset requires the `test` status check (the job name in `.github/workflows/ci.yml`) to pass before a pull request can merge into `main`. When the check failed on PR #8, GitHub reported the pull request as `BLOCKED` and disabled merging; once the fix commit passed, the status changed to `CLEAN`.
+
+## Releases
+
+Continuous delivery means every release is built and published automatically by the same workflow from a known commit, never by hand from a laptop. Pushing a Git tag that starts with `v`, such as `v1.1.0`, triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds the image from `Dockerfile` (passing the tag name as `APP_VERSION`) and publishes it to GitHub Container Registry (`ghcr.io`) with two tags: the version tag and `latest`.
+
+### How a release works
+
+| Part of `release.yml` | What it does, in plain words |
+|---|---|
+| `on: push: tags: ["v*"]` | Runs the workflow only when a Git tag starting with `v` is pushed. Ordinary pushes and pull requests never publish an image by accident. |
+| `permissions` | Grants `contents: read` (to check out code) and `packages: write` (to publish the container image), and nothing else. |
+| Sign in to GitHub Container Registry | Uses `docker/login-action@v4` to sign in to `ghcr.io` with the job's short-lived `secrets.GITHUB_TOKEN` (no password or personal access token). |
+| Work out the image name, tags and labels | Uses `docker/metadata-action@v6` to build the lowercase image name `ghcr.io/mraadrsh45/workora-devops-task`, generate the version tag and `latest`, and add OCI labels linking the package to this repository. |
+| Build the image and push it | Uses `docker/build-push-action@v7` to build `Dockerfile` with `APP_VERSION=${{ github.ref_name }}` and push both tags to `ghcr.io`. |
+
+### Releases and the package
+
+- Release [`v1.1.0`](https://github.com/mraadrsh45/workora-devops-task/releases/tag/v1.1.0) (workflow run [`53012322553`](https://github.com/mraadrsh45/workora-devops-task/actions/runs/53012322553)): Adds the automated GHCR release pipeline and `APP_VERSION` build argument support so `GET /version` returns `v1.1.0`.
+- Release [`v1.2.0`](https://github.com/mraadrsh45/workora-devops-task/releases/tag/v1.2.0) (workflow run [`53012839647`](https://github.com/mraadrsh45/workora-devops-task/actions/runs/53012839647)): Improves the home page with a short description, highlighted running version, and links to `/version` and `/about` (PR [#13](https://github.com/mraadrsh45/workora-devops-task/pull/13)).
+- Package on `ghcr.io`: `https://github.com/mraadrsh45/workora-devops-task/pkgs/container/workora-devops-task` (tags: `v1.1.0`, `v1.2.0`, `latest`).
+
+### Both versions run
+
+```bash
+docker pull ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+docker pull ghcr.io/mraadrsh45/workora-devops-task:v1.2.0
+
+docker run --rm --init -d -p 8001:8000 --name notes-old ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+docker run --rm --init -d -p 8002:8000 --name notes-new ghcr.io/mraadrsh45/workora-devops-task:v1.2.0
+
+curl http://localhost:8001/version   # {"version":"v1.1.0"}
+curl http://localhost:8002/version   # {"version":"v1.2.0"}
+
+docker stop notes-old notes-new
+```
+
+- `v1.1.0` `/version` screenshot: _(add screenshot after running in Docker / Codespaces)_
+- `v1.2.0` `/version` screenshot: _(add screenshot after running in Docker / Codespaces)_
+
+### Rollback plan
+
+**When we roll back:** Roll back immediately if any of the following occur after deploying `v1.2.0`:
+- `GET /health` stops responding or returns an error.
+- `docker logs notes-app` shows repeated crashes or serious application errors.
+- Users cannot add, list, or read notes via `/api/notes`.
+- The new release breaks core functionality.
+
+**Who decides:** The person on duty rolls back first to restore service, then notifies the team afterwards.
+
+**The commands:** Assuming `v1.2.0` is running as container `notes-app` on port `8000`:
+
+```bash
+docker pull ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+docker stop notes-app
+docker rm notes-app
+docker run -d --init --name notes-app -p 8000:8000 ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+```
+
+Never use `latest` during a rollback — during a broken `v1.2.0` rollout, `latest` still points at `v1.2.0`. Always roll back to an exact version tag (or immutable digest):
+
+- `v1.1.0` immutable digest: `ghcr.io/mraadrsh45/workora-devops-task@sha256:<copy-digest-from-docker-pull>`
+
+**How we check it worked:**
+- Open `http://localhost:8000/version` and confirm it returns `{"version":"v1.1.0"}`.
+- Open `http://localhost:8000/health` and confirm it returns `{"status":"ok", ...}`.
+
+**What happens next:**
+- Do **not** move, delete, or overwrite existing version tags (`v1.1.0`, `v1.2.0`). Every published tag must permanently refer to the same image.
+- Diagnose and revert or fix the faulty change through a pull request into `main`, wait for CI to pass, and publish a new patch release (for example, `v1.2.1`).
+
+**Rehearsal:** _(To be executed and filled in with actual Docker rehearsal date, measured duration, `v1.1.0` `sha256:` digest, and screenshot of `/version` showing `v1.1.0` after rollback.)_
