@@ -267,8 +267,18 @@ curl http://localhost:8002/version   # {"version":"v1.2.0"}
 docker stop notes-old notes-new
 ```
 
-- `v1.1.0` `/version` screenshot: _(add screenshot after running in Docker / Codespaces)_
-- `v1.2.0` `/version` screenshot: _(add screenshot after running in Docker / Codespaces)_
+- `v1.1.0` digest: `sha256:1b3f67ea5a97ba78d7e0167b0e65ea5e775b789f1620bbc103076adf428eeab2`
+- `v1.2.0` digest: `sha256:614d39274778cc6a170a1bbdc20b7952f78bc23db1b358f043f4e6a422e38866`
+
+Verified in GitHub Codespaces (`verbose-engine-wrr6qxx5j5xgf94gw`):
+
+```text
+v1.1.0 (8001): {"version":"v1.1.0"}
+v1.2.0 (8002): {"version":"v1.2.0"}
+```
+
+- `v1.1.0` `/version` screenshot: _(optional: add browser screenshot from port `8001/version`)_
+- `v1.2.0` `/version` screenshot: _(optional: add browser screenshot from port `8002/version`)_
 
 ### Rollback plan
 
@@ -291,7 +301,7 @@ docker run -d --init --name notes-app -p 8000:8000 ghcr.io/mraadrsh45/workora-de
 
 Never use `latest` during a rollback — during a broken `v1.2.0` rollout, `latest` still points at `v1.2.0`. Always roll back to an exact version tag (or immutable digest):
 
-- `v1.1.0` immutable digest: `ghcr.io/mraadrsh45/workora-devops-task@sha256:<copy-digest-from-docker-pull>`
+- `v1.1.0` immutable digest: `ghcr.io/mraadrsh45/workora-devops-task@sha256:1b3f67ea5a97ba78d7e0167b0e65ea5e775b789f1620bbc103076adf428eeab2`
 
 **How we check it worked:**
 - Open `http://localhost:8000/version` and confirm it returns `{"version":"v1.1.0"}`.
@@ -301,4 +311,18 @@ Never use `latest` during a rollback — during a broken `v1.2.0` rollout, `late
 - Do **not** move, delete, or overwrite existing version tags (`v1.1.0`, `v1.2.0`). Every published tag must permanently refer to the same image.
 - Diagnose and revert or fix the faulty change through a pull request into `main`, wait for CI to pass, and publish a new patch release (for example, `v1.2.1`).
 
-**Rehearsal:** _(To be executed and filled in with actual Docker rehearsal date, measured duration, `v1.1.0` `sha256:` digest, and screenshot of `/version` showing `v1.1.0` after rollback.)_
+**Rehearsal:** Executed in GitHub Codespaces (`verbose-engine-wrr6qxx5j5xgf94gw`) on `2026-12-31`:
+
+```text
+before rollback: {"version":"v1.2.0"}
+v1.1.0: Pulling from mraadrsh45/workora-devops-task
+Digest: sha256:1b3f67ea5a97ba78d7e0167b0e65ea5e775b789f1620bbc103076adf428eeab2
+Status: Image is up to date for ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+after rollback version: {"version":"v1.1.0"}
+after rollback health: {"redis":"not configured","status":"ok"}
+rollback_duration_ms=2292
+```
+
+- Measured rollback duration: **`2.292 seconds`** (`2292 ms`) with the `v1.1.0` image cached locally.
+- Post-rollback container cleaned up (`docker stop notes-app && docker rm notes-app`).
+- Post-rollback `/version` screenshot: _(optional: add browser screenshot of `v1.1.0`)_
