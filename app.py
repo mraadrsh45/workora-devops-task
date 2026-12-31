@@ -48,8 +48,11 @@ def create_app():
         return (
             "<!doctype html><title>Notes app</title>"
             "<h1>Workora notes app: team edition for students</h1>"
-            f"<p>Version {version}. Try <a href='/api/notes'>/api/notes</a>, "
-            "<a href='/health'>/health</a> and <a href='/visits'>/visits</a>.</p>"
+            "<p>A simple Flask API for short notes and persistent visit counting.</p>"
+            f"<p>Running version: <strong>{version}</strong>. "
+            "Try <a href='/api/notes'>/api/notes</a>, "
+            "<a href='/version'>/version</a>, <a href='/health'>/health</a>, "
+            "<a href='/visits'>/visits</a> and <a href='/about'>/about</a>.</p>"
         )
 
     @app.get("/about")
