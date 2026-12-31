@@ -139,18 +139,40 @@ committed to Git or copied into a Docker image.
 - **Start order**: `depends_on` with `condition: service_healthy` makes Compose wait until `redis`
   reports healthy before starting `app`.
 
-> Screenshot placeholder: add a real screenshot of `docker compose ps` showing both `app` and
-> `redis` as `healthy`.
+> Verified in GitHub Codespaces (`Docker 29.9.2-2`, `Docker Compose v5.6.1`):
+
+```text
+NAME                          IMAGE                     COMMAND                  SERVICE   CREATED          STATUS                    PORTS
+workora-devops-task-app-1     workora-devops-task-app   "python app.py"          app       29 seconds ago   Up 24 seconds (healthy)   0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+workora-devops-task-redis-1   redis:8-alpine            "docker-entrypoint.s…"   redis     32 seconds ago   Up 29 seconds (healthy)   6379/tcp
+```
+
+```text
+$ docker compose exec redis redis-cli ping
+PONG
+
+$ curl -s http://localhost:8000/health
+{"redis":"connected","status":"ok"}
+```
 
 ### The visit counter survives a restart
 
-Add three real screenshots of `http://localhost:8000/visits` showing `storage: redis`:
+Verified live against `http://localhost:8000/visits` in GitHub Codespaces:
 
-1. After refreshing `/visits` multiple times. *(Screenshot pending — capture after running Docker.)*
-2. After `docker compose down` and `docker compose up -d`: the count continues from its previous
-   value. *(Screenshot pending — capture after running Docker.)*
-3. After `docker compose down --volumes` and `docker compose up -d`: the count resets to `1`.
-   *(Screenshot pending — capture after running Docker.)*
+1. After 3 visits:
+   ```json
+   {"storage":"redis","visits":1}
+   {"storage":"redis","visits":2}
+   {"storage":"redis","visits":3}
+   ```
+2. After `docker compose down` and `docker compose up -d` (both services healthy):
+   ```json
+   {"storage":"redis","visits":4}
+   ```
+3. After `docker compose down --volumes` and `docker compose up -d` (volume `workora-devops-task_redis-data` removed and recreated; both services healthy):
+   ```json
+   {"storage":"redis","visits":1}
+   ```
 
 The counter survives `docker compose down` because Redis stores snapshots in `/data`, which is
 backed by the named volume `redis-data` outside the container lifecycle. Adding `--volumes`
@@ -158,9 +180,13 @@ deletes `redis-data`, so Redis starts empty and the counter begins again at `1`.
 
 ### The image
 
-- Expected `docker run --rm notes-app whoami`: `appuser` (the app runs as a non-root user to limit
-  impact if the process is ever compromised).
-- Image size (`docker image ls notes-app`): *(Pending — record after building the image with Docker.)*
+- `docker run --rm notes-app whoami`: `appuser` (the app runs as a non-root user to limit impact if
+  the process is ever compromised).
+- `docker image ls notes-app`:
+  ```text
+  IMAGE              ID             DISK USAGE   CONTENT SIZE   EXTRA
+  notes-app:latest   ed217efec44f        188MB         45.7MB
+  ```
 
 ## Team workflow
 
