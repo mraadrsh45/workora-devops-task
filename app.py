@@ -22,7 +22,7 @@ from threading import Lock
 
 from flask import Flask, jsonify, request
 
-MAX_NOTE_LENGTH = 200
+MAX_NOTE_LENGTH = 100
 
 
 def redis_client():
