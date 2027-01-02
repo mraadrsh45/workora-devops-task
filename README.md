@@ -326,3 +326,212 @@ rollback_duration_ms=2292
 - Measured rollback duration: **`2.292 seconds`** (`2292 ms`) with the `v1.1.0` image cached locally.
 - Post-rollback container cleaned up (`docker stop notes-app && docker rm notes-app`).
 - Post-rollback `/version` screenshot: _(optional: add browser screenshot of `v1.1.0`)_
+
+---
+
+## Run it on Kubernetes
+
+The files in `k8s/` run the notes app on Kubernetes: three pods from the public GHCR image
+`ghcr.io/mraadrsh45/workora-devops-task:v1.1.0` behind one `ClusterIP` Service, with readiness
+and liveness probes on `/health:8000`. The Kubernetes environment used was **GitHub Codespaces**
+with **minikube v1.39.0** (Kubernetes **v1.37.0**, Docker driver).
+
+> **Note:** `k8s/deployment.yaml` stays at `replicas: 3` and image tag `v1.1.0` (never `latest`).
+> The temporary scale-to-5, rolling update to `v1.2.0`, and rollback to `v1.1.0` were performed
+> live with `kubectl` and recorded below.
+
+### Kubernetes in plain words
+
+| Concept | What it means, in my own words |
+|---|---|
+| Cluster | A group of machines (nodes) that Kubernetes manages together as one system. Here it is a single-node minikube cluster. |
+| Pod | The smallest unit Kubernetes runs: one or more containers sharing a network address and lifecycle. |
+| Deployment | A declaration of the desired state for identical pods (image, count, probes, resources) and how updates should roll out. |
+| ReplicaSet | The controller a Deployment creates behind the scenes to keep the exact requested number of pods running. |
+| Label and selector | A label is a key/value tag on a pod (`app=notes-app`); a selector finds matching pods so Deployments and Services manage the right ones. |
+| Service | A single stable internal IP and DNS name (`notes-app`) that spreads requests across the ready pods matching its selector. |
+| Readiness probe | A check (`/health` on port `8000` every `5s`) that controls whether a pod receives traffic from the Service. |
+| Liveness probe | A check (`/health` on port `8000` every `10s`, after a `5s` initial delay, `failureThreshold: 3`) that tells Kubernetes to restart a stuck container. |
+| Rolling update | Replacing pods with a new image version gradually, waiting for new pods to pass readiness before removing old ones. |
+| Rollback | Returning a Deployment to a previous revision (`kubectl rollout undo`) when an update needs to be reverted. |
+
+### Cluster setup and validation
+
+```text
+$ minikube start
+* minikube v1.39.0 on Ubuntu 24.04 (docker/amd64)
+* Done! kubectl is now configured to use "minikube" cluster and "default" namespace by default
+
+$ kubectl cluster-info
+Kubernetes control plane is running at https://192.168.49.2:8443
+CoreDNS is running at https://192.168.49.2:8443/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy
+
+$ kubectl get nodes
+NAME       STATUS   ROLES           AGE   VERSION
+minikube   Ready    control-plane   11h   v1.37.0
+
+$ kubectl apply --dry-run=client -f k8s/
+deployment.apps/notes-app created (dry run)
+service/notes-app created (dry run)
+```
+
+### Deploy and open the app
+
+```text
+$ kubectl apply -f k8s/
+deployment.apps/notes-app created
+service/notes-app created
+
+$ kubectl rollout status deployment/notes-app
+deployment "notes-app" successfully rolled out
+
+$ kubectl get deployments
+NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+notes-app   3/3     3            3           18s
+
+$ kubectl get pods -o wide
+NAME                        READY   STATUS    RESTARTS   AGE   IP           NODE       NOMINATED NODE   READINESS GATES
+notes-app-8897fb7f5-769wg   1/1     Running   0          18s   10.244.0.5   minikube   <none>           <none>
+notes-app-8897fb7f5-npgs2   1/1     Running   0          18s   10.244.0.4   minikube   <none>           <none>
+notes-app-8897fb7f5-x7mb9   1/1     Running   0          18s   10.244.0.3   minikube   <none>           <none>
+
+$ kubectl get service notes-app
+NAME        TYPE        CLUSTER-IP       EXTERNAL-IP   PORT(S)   AGE
+notes-app   ClusterIP   10.109.218.149   <none>        80/TCP    19s
+```
+
+Port-forwarding through the Service (`kubectl port-forward service/notes-app 8080:80`):
+
+```text
+$ curl http://localhost:8080/version
+{"version":"v1.1.0"}
+
+$ curl http://localhost:8080/health
+{"redis":"not configured","status":"ok"}
+```
+
+Home page and notes CRUD were also verified (`POST /api/notes` created note `1`, `GET /api/notes` returned `[{"created":"2027-01-02T05:49:39+00:00","id":1,"text":"k8s test"}]`, and `DELETE /api/notes/1` returned HTTP `204`).
+
+### Scale and self-healing
+
+```text
+$ kubectl scale deployment notes-app --replicas=5
+deployment.apps/notes-app scaled
+
+$ kubectl get deployments
+NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+notes-app   5/5     5            5           32s
+
+$ kubectl get pods
+NAME                        READY   STATUS    RESTARTS   AGE
+notes-app-8897fb7f5-48wqz   1/1     Running   0          7s
+notes-app-8897fb7f5-769wg   1/1     Running   0          31s
+notes-app-8897fb7f5-npgs2   1/1     Running   0          31s
+notes-app-8897fb7f5-q9kbf   1/1     Running   0          7s
+notes-app-8897fb7f5-x7mb9   1/1     Running   0          31s
+```
+
+Deleting one real pod (`notes-app-8897fb7f5-48wqz`):
+
+```text
+$ kubectl delete pod notes-app-8897fb7f5-48wqz --wait=false
+pod "notes-app-8897fb7f5-48wqz" deleted from default namespace
+
+$ kubectl get pods
+NAME                        READY   STATUS        RESTARTS   AGE
+notes-app-8897fb7f5-48wqz   1/1     Terminating   0          9s
+notes-app-8897fb7f5-769wg   1/1     Running       0          33s
+notes-app-8897fb7f5-npgs2   1/1     Running       0          33s
+notes-app-8897fb7f5-q9kbf   1/1     Running       0          9s
+notes-app-8897fb7f5-x7mb9   1/1     Running       0          33s
+notes-app-8897fb7f5-zmb69   0/1     Running       0          2s
+
+# After replacement passed readiness:
+notes-app-8897fb7f5-zmb69   1/1     Running       0          11s
+NAME        READY   UP-TO-DATE   AVAILABLE   AGE
+notes-app   5/5     5            5           43s
+```
+
+The ReplicaSet immediately detected that only 4 non-terminating pods remained and created replacement pod `notes-app-8897fb7f5-zmb69`. After the demonstration, `kubectl apply -f k8s/` restored the cluster to `3/3` ready replicas.
+
+### Rolling update and rollback
+
+`watcher.yaml` (in the repository root, using `busybox:1.37`) polled `http://notes-app/version` every second and showed `{"version":"v1.1.0"}` before the update.
+
+```text
+$ kubectl apply -f watcher.yaml
+pod/watcher created
+
+$ kubectl set image deployment/notes-app notes-app=ghcr.io/mraadrsh45/workora-devops-task:v1.2.0
+deployment.apps/notes-app image updated
+
+$ kubectl annotate deployment/notes-app kubernetes.io/change-cause="Update to v1.2.0" --overwrite
+deployment.apps/notes-app annotated
+
+$ kubectl rollout status deployment/notes-app
+deployment "notes-app" successfully rolled out
+
+$ kubectl get replicasets
+NAME                  DESIRED   CURRENT   READY   AGE
+notes-app-8897fb7f5   0         0         0       80s
+notes-app-b79fcb646   3         3         3       23s
+
+$ kubectl logs watcher --tail=30
+{"version":"v1.1.0"}
+{"version":"v1.1.0"}
+{"version":"v1.2.0"}
+{"version":"v1.1.0"}
+{"version":"v1.2.0"}
+{"version":"v1.2.0"}
+```
+
+Rollout history and rollback to `v1.1.0`:
+
+```text
+$ kubectl rollout history deployment/notes-app
+deployment.apps/notes-app
+REVISION  CHANGE-CAUSE
+1         Initial deployment v1.1.0
+2         Update to v1.2.0
+
+$ kubectl rollout undo deployment/notes-app
+deployment.apps/notes-app rolled back
+
+$ kubectl rollout status deployment/notes-app
+deployment "notes-app" successfully rolled out
+
+$ kubectl rollout history deployment/notes-app
+deployment.apps/notes-app
+REVISION  CHANGE-CAUSE
+2         Update to v1.2.0
+3         Initial deployment v1.1.0
+
+$ curl http://localhost:8080/version
+{"version":"v1.1.0"}
+
+$ curl http://localhost:8080/health
+{"redis":"not configured","status":"ok"}
+```
+
+Watcher logs showed responses returning from `{"version":"v1.2.0"}` back to `{"version":"v1.1.0"}` with no errors in between. The watcher pod was then removed with `kubectl delete pod watcher --now`.
+
+### Local checks
+
+- `pytest`: `17 passed in 1.45s`
+- `flake8`: passed with no issues
+- `kubectl apply --dry-run=client -f k8s/`: valid
+
+### What this task taught me
+
+The readiness probe kept traffic away from newly started pods until `/health` responded on port `8000`, so the rolling update from `v1.1.0` to `v1.2.0` and the rollback back to `v1.1.0` both completed while the watcher kept receiving valid responses from the Service. Keeping `replicas: 3` and explicit version tags in Git ensured the cluster stayed reproducible and easy to audit.
+
+### Screenshots
+
+Genuine browser/terminal screenshots were not captured automatically in this headless Codespace SSH session; attach screenshots manually if required by your reviewer:
+
+- [ ] Three pods running and Service details
+- [ ] `/version` showing `v1.1.0` before update
+- [ ] Five pods after scaling
+- [ ] Deleted pod and replacement pod
+- [ ] Rolling update to `v1.2.0` and watcher logs
+- [ ] Rollout history and final `/version` showing `v1.1.0` after rollback

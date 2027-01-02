@@ -1,0 +1,43 @@
+# A Deployment keeps a number of identical pods of the notes app running.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-app
+  labels:
+    app: notes-app
+spec:
+  replicas: 3
+  # The Deployment looks after every pod that has the label app=notes-app.
+  selector:
+    matchLabels:
+      app: notes-app
+  # The template is the recipe for each pod.
+  template:
+    metadata:
+      labels:
+        app: notes-app
+    spec:
+      containers:
+        - name: notes-app
+          image: ghcr.io/mraadrsh45/workora-devops-task:v1.1.0
+          ports:
+            - containerPort: 8000
+          # The CPU and memory each pod asks for, and the most memory it may use.
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
