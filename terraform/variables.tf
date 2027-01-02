@@ -9,7 +9,7 @@ variable "app_image" {
 variable "app_port" {
   description = "The port on your computer where the app is published"
   type        = number
-  default     = 8080
+  default     = 8081
 
   validation {
     condition     = var.app_port >= 1024 && var.app_port <= 65535

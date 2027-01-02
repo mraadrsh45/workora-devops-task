@@ -569,38 +569,173 @@ Infrastructure as code (IaC) means describing the networks, images, containers, 
 
 ### Init, format, and validate
 
-_Pending live execution (run in GitHub Codespaces or after installing Terraform and Docker Desktop locally):_
+Verified in GitHub Codespaces (`verbose-engine-wrr6qxx5j5xgf94gw`) with **Terraform `v1.17.3`** (`linux_amd64`), **`kreuzwerker/docker v4.7.0`**, and **Docker `29.9.2-2`**:
 
 ```text
-cd terraform
-terraform init
-terraform fmt
-terraform validate
+$ terraform init
+Initializing the backend...
+Initializing provider plugins...
+- Finding kreuzwerker/docker versions matching "~> 4.7"...
+- Installing kreuzwerker/docker v4.7.0...
+Terraform has created a lock file .terraform.lock.hcl to record the provider selections it made above.
+Terraform has been successfully initialized!
+
+$ terraform fmt -check
+(no changes needed)
+
+$ terraform validate
+Success! The configuration is valid.
 ```
 
 ### Plan and apply
 
-_Pending live execution: paste real output of `terraform plan` (5 to add, 0 to change, 0 to destroy) and `terraform apply` (5 added, outputs `app_image` and `app_url`), plus `terraform output`, `terraform state list`, and `docker ps`._
+```text
+$ terraform plan
+Plan: 5 to add, 0 to change, 0 to destroy.
 
-- [ ] Screenshot of `http://localhost:8080/version` showing `v1.2.0`
-- [ ] Screenshot of `http://localhost:8080/health` showing `redis: "connected"`
-- [ ] Screenshot of `http://localhost:8080/visits` showing increasing count with `storage: "redis"`
+Changes to Outputs:
+  + app_image = "ghcr.io/mraadrsh45/workora-devops-task:v1.2.0"
+  + app_url   = "http://localhost:8080/version"
+```
+
+```text
+$ terraform apply
+docker_network.notes: Creation complete after 2s [id=5f804372827abd5e2db07d0f228e9d7c0830a22a3647a5c65f72ed59dce9ea43]
+docker_image.app: Creation complete after 0s [id=sha256:614d39274778cc6a170a1bbdc20b7952f78bc23db1b358f043f4e6a422e38866ghcr.io/mraadrsh45/workora-devops-task:v1.2.0]
+docker_image.redis: Creation complete after 5s [id=sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2redis:8-alpine]
+docker_container.redis: Creation complete after 5s [id=75ccde7c813ff7da30ffd880d9811aad1948500350360d6c9c8cbed1b18bd1b6]
+docker_container.app: Creation complete after 0s [id=c8de61b1ab23db771e1467a0cd71a4b3f117d19a014686b63776725927370f51]
+
+Apply complete! Resources: 5 added, 0 changed, 0 destroyed.
+
+Outputs:
+
+app_image = "ghcr.io/mraadrsh45/workora-devops-task:v1.2.0"
+app_url = "http://localhost:8080/version"
+```
+
+Verified endpoints and managed resources on port `8080`:
+
+```text
+$ curl -s http://localhost:8080/version
+{"version":"v1.2.0"}
+
+$ curl -s http://localhost:8080/health
+{"redis":"connected","status":"ok"}
+
+$ curl -s http://localhost:8080/visits   # called 3 times
+{"storage":"redis","visits":1}
+{"storage":"redis","visits":2}
+{"storage":"redis","visits":3}
+
+$ terraform output
+app_image = "ghcr.io/mraadrsh45/workora-devops-task:v1.2.0"
+app_url = "http://localhost:8080/version"
+
+$ terraform state list
+docker_container.app
+docker_container.redis
+docker_image.app
+docker_image.redis
+docker_network.notes
+
+$ docker ps
+CONTAINER ID   IMAGE          COMMAND                  CREATED         STATUS         PORTS                    NAMES
+c8de61b1ab23   614d39274778   "python app.py"          4 minutes ago   Up 4 minutes   0.0.0.0:8080->8000/tcp   notes-app-tf
+75ccde7c813f   7c001f908c1f   "docker-entrypoint.s…"   4 minutes ago   Up 4 minutes   6379/tcp                 notes-redis-tf
+```
+
+> Browser screenshots were not captured automatically in the headless Codespaces SSH session; attach screenshots manually if required by your reviewer.
 
 ### Changing the port
 
-Changing `app_port` in `terraform/variables.tf` from `8080` to `8081` causes Terraform to **replace** (`-/+`) only `docker_container.app`, while `docker_network.notes`, both `docker_image` resources, and `docker_container.redis` remain unchanged (`Plan: 1 to add, 0 to change, 1 to destroy`). Docker does not allow updating a container's published host port in place, so Terraform removes the old app container and creates a new one with the same name mapped to port `8081`. Because the visit counter is stored in Redis (`notes-redis-tf`), which is untouched, visits continue from their previous value.
+Changing `app_port` in `terraform/variables.tf` from `8080` to `8081` causes Terraform to **replace** (`-/+`) only `docker_container.app`, while `docker_network.notes`, both `docker_image` resources, and `docker_container.redis` remain unchanged. Docker does not allow updating a container's published host port in place, so Terraform removes the old app container and creates a new one with the same name mapped to port `8081`. Because the visit counter is stored in Redis (`notes-redis-tf`), which is untouched, visits continue from `3` to `4`.
 
-_Pending live execution: paste the real port-change `terraform plan`, `terraform apply`, and `http://localhost:8081/visits` verification output and screenshots._
+```text
+$ terraform plan
+  # docker_container.app must be replaced
+-/+ resource "docker_container" "app" {
+      ...
+      ~ ports {
+          ~ external = 8080 -> 8081 # forces replacement
+            # (3 unchanged attributes hidden)
+        }
+    }
+
+Plan: 1 to add, 0 to change, 1 to destroy.
+
+Changes to Outputs:
+  ~ app_url   = "http://localhost:8080/version" -> "http://localhost:8081/version"
+```
+
+```text
+$ terraform apply
+docker_container.app: Destroying... [id=c8de61b1ab23db771e1467a0cd71a4b3f117d19a014686b63776725927370f51]
+docker_container.app: Destruction complete after 0s
+docker_container.app: Creating...
+docker_container.app: Creation complete after 1s [id=7825bc7974b3927f82e9baccaa3b4566d8e0a90f08bd3c0b2d1ec8c6efde833c]
+
+Apply complete! Resources: 1 added, 0 changed, 1 destroyed.
+
+Outputs:
+
+app_image = "ghcr.io/mraadrsh45/workora-devops-task:v1.2.0"
+app_url = "http://localhost:8081/version"
+
+$ curl -s http://localhost:8081/version
+{"version":"v1.2.0"}
+
+$ curl -s http://localhost:8081/health
+{"redis":"connected","status":"ok"}
+
+$ curl -s http://localhost:8081/visits
+{"storage":"redis","visits":4}
+```
 
 ### Variable validation
 
-Running `terraform plan -var "app_port=80800"` triggers the validation block on `app_port` and stops before touching any container with the custom error message: `Choose a port from 1024 to 65535.`
+```text
+$ terraform plan -var app_port=80800
+Error: Invalid value for variable
 
-_Pending live execution: paste the real error output from `terraform plan -var "app_port=80800"`._
+  on variables.tf line 9:
+   9: variable "app_port" {
+    ├────────────────
+    │ var.app_port is 80800
 
-### Destroy
+Choose a port from 1024 to 65535.
 
-_Pending live execution: paste the real `terraform state show docker_container.app` summary, `terraform destroy` output (`Destroy complete! Resources: 5 destroyed.`), and `docker ps` output afterwards._
+This was checked by the validation rule at variables.tf:14,3-13.
+```
+
+### State inspection and destroy
+
+```text
+$ terraform state show docker_container.app
+# id     = "7825bc7974b3927f82e9baccaa3b4566d8e0a90f08bd3c0b2d1ec8c6efde833c"
+# name   = "notes-app-tf"
+# image  = "sha256:614d39274778cc6a170a1bbdc20b7952f78bc23db1b358f043f4e6a422e38866"
+# env    = ["REDIS_URL=redis://notes-redis-tf:6379/0"]
+# ports  = { external = 8081, internal = 8000, ip = "0.0.0.0", protocol = "tcp" }
+# network_name = "notes-tf"
+
+$ terraform destroy
+Plan: 0 to add, 0 to change, 5 to destroy.
+Destroy complete! Resources: 5 destroyed.
+
+$ docker ps
+CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+```
+
+Both `ghcr.io/mraadrsh45/workora-devops-task:v1.2.0` and `redis:8-alpine` remained cached locally because `keep_locally = true`.
+
+### Local checks
+
+- `terraform fmt -check`: passed
+- `terraform validate`: `Success! The configuration is valid.`
+- `python -m pytest`: `17 passed in 0.28s`
+- `flake8`: passed with no issues
+- `git check-ignore -v terraform/terraform.tfstate`: ignored by `.gitignore:12:*.tfstate`
 
 ### The state file
 
