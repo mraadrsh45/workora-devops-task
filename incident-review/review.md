@@ -1,197 +1,254 @@
-# Incident review: notes app, 12 November 2026
+# Incident Review: Notes App — 12 November 2026
 
-DevOps | Task 7: Logs, Monitoring and an Incident Review  
-*All times are IST (`+0530`). Every number and timeline line cites its evidence source. Written blamelessly about systems and decisions, not people.*
+> **DevOps | Task 7: Logs, Monitoring and an Incident Review**  
+> All timestamps are **IST (`+0530`)**. Every figure and timeline entry cites its source. Written blamelessly about systems and decisions, not individuals.
 
-| Item | Entry |
+| Field | Value |
 | --- | --- |
-| Author | Aadarsh (`mraadrsh45`) |
-| Date of this review | 13 November 2026 |
-| Link to analysis | [`incident-review/log_analysis.py`](log_analysis.py) (see [`README.md`](README.md) to reproduce) |
+| **Author** | Aadarsh (`mraadrsh45`) |
+| **Review Date** | 13 November 2026 |
+| **Incident Window** | Thursday, 12 November 2026, `14:02–14:46` IST (**44 min**) |
+| **Severity / Impact** | High — **36.9%** 5xx errors, **218 / 365** estimated users affected (**59.7%**) |
+| **Resolution** | Rollback from `v2.4.0` to `v2.3.2` (`14:41–14:44` IST) |
+| **Analysis Script** | [`log_analysis.py`](log_analysis.py) · Reproduction steps: [`README.md`](README.md) |
+
+## At a Glance
+
+| Duration | Error Rate (Incident vs Baseline) | Median Latency | p95 Latency | Estimated Users Affected | Time to Recover |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **44 min** | **36.9%** *(vs 0.5%)* | **956.5 ms** *(16.2×)* | **6,159 ms** *(31.0×)* | **218 / 365** *(59.7%)* | **8 min** *(after decision)* |
+
+**Contents:** [1. Summary](#1-summary) · [2. Impact on users](#2-impact-on-users) · [3. Timeline](#3-timeline) · [4. Trigger and root cause](#4-trigger-and-root-cause) · [5. Detection](#5-detection) · [6. What went well](#6-what-went-well) · [7. What went badly](#7-what-went-badly) · [8. Where we got lucky](#8-where-we-got-lucky) · [9. Action items](#9-action-items) · [10. Alert rules](#10-alert-rules) · [11. Evidence](#11-evidence)
 
 ---
 
 ## 1. Summary
 
-On Thursday, 12 November 2026, between **14:02 and 14:46 IST** (44 minutes), **36.9%** of user requests to the notes app failed with HTTP 5xx errors (316 of 856 requests) and p95 latency spiked from **199 ms to 6,159 ms**. Release **v2.4.0** (deployed starting at 13:58 IST) introduced a slow text search across notes while shrinking the database connection pool from 20 to 5, causing search queries to saturate the pool and force `/api/notes`, `/api/notes/ID`, and `/login` to fail at ~3 seconds while `/api/search` timed out at 10 seconds. Service recovered immediately after rolling back to **v2.3.2** (rollback started at 14:41 IST, finished at 14:44 IST; last incident error at 14:45:49 IST).
+> [!IMPORTANT]
+> On Thursday, 12 November 2026, between **14:02 and 14:46 IST** (44 minutes), **36.9%** of user requests to the notes app failed with HTTP 5xx errors (**316 of 856** requests) and p95 latency spiked from **199 ms to 6,159 ms**. Release **`v2.4.0`** (deploy started `13:58` IST) introduced a slow text search across notes while shrinking the database connection pool from **20 to 5**, exhausting the pool and forcing `/api/notes`, `/api/notes/ID`, and `/login` to fail at ~3 seconds while `/api/search` timed out at 10 seconds. Service recovered immediately after rolling back to **`v2.3.2`** (`14:41–14:44` IST; last incident error at `14:45:49` IST).
 
 ---
 
 ## 2. Impact on users
 
-| Measure | Baseline | Incident |
-| --- | --- | --- |
-| Window (from, to) | 13:02–14:02 IST (60 min) | 14:02–14:46 IST (44 min) |
-| Requests | 970 | 856 |
-| Errors (5xx) | 5 | 316 |
-| Error rate | 0.5% | 36.9% |
-| Median response time | 59.0 ms | 956.5 ms |
-| 95th percentile response time | 199 ms | 6,159 ms |
+### Baseline vs. Incident Comparison
 
-*Source: `access.log`, excluding uptime monitor `192.0.2.10` (2,880 requests over the day, all HTTP 200).*
+| Measure | Baseline (`13:02–14:02` IST) | Incident (`14:02–14:46` IST) | Change |
+| --- | ---: | ---: | ---: |
+| **Window duration** | 60 min | 44 min | — |
+| **Requests** | 970 | 856 | — |
+| **Errors (5xx)** | 5 | 316 | **63.2×** |
+| **Error rate** | 0.5% | **36.9%** | **+36.4 pp** |
+| **Median response time** | 59.0 ms | **956.5 ms** | **16.2×** |
+| **95th percentile (p95)** | 199 ms | **6,159 ms** | **31.0×** |
 
-| Item | Entry |
+*Source: `access.log`, excluding uptime monitor `192.0.2.10` (`2,880` requests over the day, all HTTP `200`).*
+
+> [!NOTE]
+> **Why median and p95 instead of average?** Median jumped **16.2×** (`59.0` → `956.5 ms`), showing most users were affected, while p95 jumped **31.0×** (`199` → `6,159 ms`), capturing the 10-second timeouts on search. Averages would hide the sharp clustering at ~3 s (pool wait timeout) and 10 s (load balancer timeout).
+
+### User Experience & Scope
+
+| Dimension | Detail |
 | --- | --- |
-| How long users were affected | **44 minutes** (`14:02`–`14:46` IST). Latency jumped first at `14:02` (p95 from `205.2 ms` at `14:01` to `1,985.9 ms` at `14:02`); the first HTTP 500 occurred at `14:04:37`; the final incident error occurred at `14:45:49`. Error rate returned to `0.0%` at `14:46`. |
-| IP addresses affected, out of how many | **218 of 365** unique non-monitor IP addresses (**59.7%**) experienced at least one 5xx error. Those 218 affected IPs made **590** of the 856 incident requests. *(Estimate: each unique IP is counted as one user per `README.txt`; shared networks/NAT can make the true number of individuals higher or lower.)* |
-| Paths that failed, with their status codes | `/api/notes` (192 × HTTP `500`, out of 324 requests; median `2,955.5 ms`, p95 `3,178 ms`), `/api/notes/ID` (72 × HTTP `500` and 1 × HTTP `502`, out of 132; median `2,925.0 ms`, p95 `3,167 ms`), `/login` (35 × HTTP `500` and 2 × HTTP `502`, out of 57; median `2,964.0 ms`, p95 `3,179 ms`), `/api/search` (11 × HTTP `504`, 2 × HTTP `502`, and 1 × HTTP `500`, out of 110; median `5,521.0 ms`, p95 `10,000 ms`). |
-| Paths that kept working | `/` (90 requests, 0 errors, p95 `45 ms`), `/static/app.js` (62 requests, 0 errors, p95 `8 ms`), `/static/style.css` (62 requests, 0 errors, p95 `7 ms`), `/favicon.ico` (15 requests, 0 errors, p95 `5 ms`). (`/wp-login.php` returned 4 × HTTP `404` scanner traffic, unrelated to the app.) |
-| What users saw | Static assets and the home page loaded normally, so the site appeared online. Once users tried to sign in, load notes, open/edit/delete a note, or search, pages spun for ~3 seconds and returned server errors (`500`), or hung for 10 seconds on search and timed out (`504`). Support received 41 tickets by `14:31` IST (`chat-timeline.txt`). |
+| **How long users were affected** | **44 minutes** (`14:02–14:46` IST). Latency jumped first at `14:02` (p95 `205.2 ms` → `1,985.9 ms`); first HTTP `500` at `14:04:37`; final incident error at `14:45:49`; `0.0%` errors at `14:46`. |
+| **Estimated users affected** | **218 of 365** unique non-monitor IP addresses (**59.7%**) saw at least one 5xx error, generating **590** of the 856 incident requests. *(1 IP = 1 estimated user per `README.txt`; shared networks/NAT can shift the exact headcount.)* |
+| **What users saw** | The home page and static assets loaded normally, so the site appeared up. Signing in, loading/editing/deleting notes, and searching spun for ~3 s then failed (`500`), or hung for 10 s and timed out (`504`). **41 support tickets** arrived by `14:31` IST (`chat-timeline.txt`). |
 
-### Why median and p95 matter
+### Failing vs. Working Paths (`14:02–14:46` IST)
 
-During the incident, median latency jumped **16.2×** (`59.0 ms` → `956.5 ms`), showing that over half of all requests were severely degraded. Meanwhile p95 latency jumped **31.0×** (`199 ms` → `6,159 ms`), showing the severe tail latency and 10-second timeouts felt by users searching notes. Relying on averages alone would mask the sharp clustering at 3 seconds (pool wait timeout) and 10 seconds (load balancer timeout).
+#### Paths That Failed
 
-### Failed request latency breakdown (14:02–14:46 IST)
+| Route | Requests | 5xx Errors | Primary Status Codes | Median (ms) | p95 (ms) | Dependency |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| `/api/notes` | 324 | **192** | 192 × `500` | 2,955.5 | 3,178 | Database |
+| `/api/notes/ID` | 132 | **73** | 72 × `500`, 1 × `502` | 2,925.0 | 3,167 | Database |
+| `/login` | 57 | **37** | 35 × `500`, 2 × `502` | 2,964.0 | 3,179 | Database |
+| `/api/search` | 110 | **14** | 11 × `504`, 2 × `502`, 1 × `500` | 5,521.0 | **10,000** | Database |
 
-| Route | Status | Count | Min (ms) | Median (ms) | p95 (ms) | Max (ms) | Meaning |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `/api/notes` | 500 | 192 | 2,901 | 3,053.5 | 3,186 | 3,199 | Internal server error after ~3 s pool wait |
-| `/api/notes/ID` | 500 | 72 | 2,901 | 3,028.0 | 3,180 | 3,194 | Internal server error after ~3 s pool wait |
-| `/login` | 500 | 35 | 2,927 | 3,070.0 | 3,180 | 3,190 | Internal server error after ~3 s pool wait |
-| `/api/search` | 500 | 1 | 2,432 | 2,432.0 | 2,432 | 2,432 | Internal server error |
-| `/api/search` | 504 | 11 | 10,000 | 10,000.0 | 10,000 | 10,000 | Load balancer gateway timeout at 10 s |
-| `/api/notes/ID`, `/api/search`, `/login` | 502 | 5 | 6 | 13.0 | 19 | 20 | Brief restarts during `14:41`–`14:43` rollback |
+#### Paths That Kept Working
 
-HTTP `500` (Internal Server Error) means the application itself returned a failure — here, waiting ~3 seconds for a database connection before giving up. HTTP `504` (Gateway Timeout) means the load balancer gave up waiting for the application after its 10-second timeout (`README.txt`), which happened exclusively on `/api/search`.
+| Route | Requests | 5xx Errors | Status Codes | p95 (ms) | Dependency |
+| --- | ---: | ---: | --- | ---: | --- |
+| `/` | 90 | 0 | 90 × `200` | 45 | Static / template |
+| `/static/app.js` | 62 | 0 | 27 × `200`, 35 × `304` | 8 | Static asset |
+| `/static/style.css` | 62 | 0 | 28 × `200`, 34 × `304` | 7 | Static asset |
+| `/favicon.ico` | 15 | 0 | 15 × `200` | 5 | Static asset |
+
+*Unrelated scanner traffic: `/wp-login.php` returned `4 × HTTP 404`.*
+
+### Failed Request Latency Clustering
+
+| Route | Status | Count | Min (ms) | Median (ms) | p95 (ms) | Max (ms) | Interpretation |
+| --- | :---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `/api/notes` | `500` | 192 | 2,901 | 3,053.5 | 3,186 | 3,199 | App error after ~3 s DB pool wait timeout |
+| `/api/notes/ID` | `500` | 72 | 2,901 | 3,028.0 | 3,180 | 3,194 | App error after ~3 s DB pool wait timeout |
+| `/login` | `500` | 35 | 2,927 | 3,070.0 | 3,180 | 3,190 | App error after ~3 s DB pool wait timeout |
+| `/api/search` | `500` | 1 | 2,432 | 2,432.0 | 2,432 | 2,432 | Internal server error |
+| `/api/search` | `504` | 11 | **10,000** | **10,000.0** | **10,000** | **10,000** | Load balancer gateway timeout (10 s limit) |
+| `/api/notes/ID`, `/api/search`, `/login` | `502` | 5 | 6 | 13.0 | 19 | 20 | Brief restarts during `14:41–14:43` rollback |
+
+*`500` (Internal Server Error) originates from the application failing internally; `504` (Gateway Timeout) originates from the load balancer aborting after its 10-second timeout (`README.txt`).*
 
 ---
 
 ## 3. Timeline
 
-All times are IST (`+0530`) on Thursday, 12 November 2026.
+```mermaid
+flowchart LR
+    A["13:58\nv2.4.0 deploy starts"] --> B["14:02\nFirst user impact"]
+    B -.-> R2["14:04\nProposed Rule 2"]
+    B -.-> R1["14:07\nProposed Rule 1"]
+    B --> C["14:09\nSupport bot alert"]
+    C --> D["14:14\nOn-call engages"]
+    D --> E["14:38\nRollback decision"]
+    E --> F["14:41-14:44\nRollback to v2.3.2"]
+    F --> G["14:46\nErrors at 0.0%"]
+```
 
-| Time | What happened | Source |
-| --- | --- | --- |
-| 13:58 | Deployment of `v2.4.0` starts (new note-text search; DB connection pool changed from 20 to 5). | `deploy-history.csv`, `chat-timeline.txt` |
-| 13:59 | Brief `502` (11 ms) on `/api/notes/ID` at `13:59:57` during rollout restart. | `access.log` |
-| 14:00 | Brief `502` (7 ms) on `/api/search` at `14:00:10` during rollout restart. | `access.log` |
-| 14:02 | `v2.4.0` is live on both servers; `/health` checks are green. **First user impact:** `/api/search` slows sharply (`1,457 ms`, `3,220 ms`, `864 ms`), pushing minute p95 from `205.2 ms` (`14:01`) to `1,985.9 ms`. | `chat-timeline.txt`, `access.log` |
-| 14:04 | First HTTP `500` error during the outage on `/api/search` (`2,432 ms` at `14:04:37`). | `access.log` |
-| 14:06 | Sustained `500` errors begin across database-backed routes (`/api/notes`, `/api/notes/ID`, `/login`) at ~3,000 ms. | `access.log` |
-| 14:09 | Support bot posts: 3 new tickets in 5 minutes with subject "notes not loading". | `chat-timeline.txt` |
-| 14:11 | Support reports multiple users seeing the notes page spin and fail. | `chat-timeline.txt` |
-| 14:13 | Team checks home page (`/`) and `/health`; both report OK. | `chat-timeline.txt`, `access.log` |
-| 14:14 | On-call begins investigating. | `chat-timeline.txt` |
-| 14:16 | On-call confirms elevated load balancer errors: mostly `500`s on `/api/notes` and `504`s on `/api/search`. | `chat-timeline.txt` |
-| 14:19 | On-call observes normal DB CPU, but every connection in the app's pool is busy and queries are waiting. | `chat-timeline.txt` |
-| 14:22 | Team checks the hosting provider's status page to rule out a DB host issue. | `chat-timeline.txt` |
-| 14:27 | Hosting provider status page confirmed clean (no provider outage). | `chat-timeline.txt` |
-| 14:31 | Support reports 41 tickets and asks whether to update the status page. p95 hits `10,000 ms` (`504` timeouts). | `chat-timeline.txt`, `access.log` |
-| 14:32 | On-call approves public status page update. | `chat-timeline.txt` |
-| 14:33 | Release context shared in chat: `v2.4.0` cut the DB connection pool from 20 to 5, and the new search query is slow for users with many notes. | `chat-timeline.txt`, `deploy-history.csv` |
-| 14:36 | On-call correlates slow `5–10 s` search requests holding connections across the small pool. | `chat-timeline.txt`, `access.log` |
-| 14:38 | Decision made to roll back to `v2.3.2` immediately and investigate afterwards. | `chat-timeline.txt` |
-| 14:41 | Rollback from `v2.4.0` to `v2.3.2` starts. Brief `502` on `/api/notes/ID` (`14:41:32`). | `deploy-history.csv`, `chat-timeline.txt`, `access.log` |
-| 14:42–14:43 | Four brief `502`s (`6–20 ms`) on `/login` and `/api/search` as servers switch back to `v2.3.2`. | `access.log` |
-| 14:44 | Rollback finishes; `v2.3.2` is live on both servers. | `chat-timeline.txt` |
-| 14:45 | Final incident error (`500`, `2,975 ms`) on `/api/notes` at `14:45:49`. | `access.log` |
-| 14:46 | Error rate drops to `0.0%` and p95 latency returns to `213.1 ms`. **Users stop seeing errors.** | `access.log` |
-| 14:47 | On-call confirms error rate is back to normal and continues watching for 15 minutes. | `chat-timeline.txt` |
-| 14:52 | Support confirms new tickets stopped and updates status page. | `chat-timeline.txt` |
-| 15:05 | Incident closed; follow-up review scheduled. `v2.4.0` hold placed. | `chat-timeline.txt` |
+### Key Incident Intervals
 
-### Key incident intervals
-
-| Moment | Time (IST) | Minutes since users first affected (`14:02`) | Interval |
-| --- | --- | --- | --- |
+| Moment | Time (IST) | Since First Impact (`14:02`) | Interval |
+| --- | :---: | :---: | --- |
 | **Users first affected** | `14:02` | 0 min | — |
-| **The team noticed** | `14:09` (support bot) / `14:14` (on-call engaged) | 7 min (bot) / 12 min (on-call) | **Time to notice:** 7 min to support bot, 12 min to on-call |
-| **The team decided to act** | `14:38` (rollback decision) | 36 min | **Time to decide:** 29 min after support bot (24 min after on-call engaged) |
-| **Users stopped seeing errors** | `14:46` (`0.0%` errors, p95 `213 ms`) | 44 min | **Time to recover:** 8 min after rollback decision |
-| **Total user impact** | `14:02`–`14:46` | 44 min | **Total user impact:** 44 minutes |
+| **The team noticed** | `14:09` / `14:14` | 7 min / 12 min | **Time to notice:** 7 min (support bot) · 12 min (on-call) |
+| **The team decided to act** | `14:38` | 36 min | **Time to decide:** 29 min after bot · 24 min after on-call |
+| **Users stopped seeing errors** | `14:46` | 44 min | **Time to recover:** 8 min after decision |
+| **Total user impact** | `14:02–14:46` | **44 min** | **42 min** if measured from first HTTP `500` (`14:04`) |
 
-*Note: `14:02` is when `access.log` first shows abnormal latency (p95 jumps nearly 10× from `205.2 ms` to `1,985.9 ms` immediately as `v2.4.0` goes live). If measured from the first HTTP `500` (`14:04`), user impact spanned 42 minutes.*
+### Chronological Event Log (All Sources, IST)
+
+| Time | Event | Source |
+| :---: | --- | --- |
+| `13:58` | Deploy of `v2.4.0` starts (new note-text search; DB pool cut `20 → 5`). | `deploy-history.csv`, `chat-timeline.txt` |
+| `13:59` | Brief `502` (`11 ms`) on `/api/notes/ID` at `13:59:57` during rollout restart. | `access.log` |
+| `14:00` | Brief `502` (`7 ms`) on `/api/search` at `14:00:10` during rollout restart. | `access.log` |
+| `14:02` | `v2.4.0` live on both servers; `/health` green. **First user impact:** `/api/search` slows (`1,457`, `3,220`, `864 ms`); minute p95 jumps `205.2 → 1,985.9 ms`. | `chat-timeline.txt`, `access.log` |
+| `14:04` | First outage HTTP `500` on `/api/search` (`2,432 ms` at `14:04:37`). | `access.log` |
+| `14:06` | Sustained `500`s start across DB-backed routes (`/api/notes`, `/api/notes/ID`, `/login`) at ~3 s. | `access.log` |
+| `14:09` | Support bot flags 3 new tickets in 5 min: *"notes not loading"*. | `chat-timeline.txt` |
+| `14:11` | Support reports users seeing the notes page spin and error. | `chat-timeline.txt` |
+| `14:13` | Team checks `/` and `/health`; both report OK. | `chat-timeline.txt`, `access.log` |
+| `14:14` | On-call begins investigating. | `chat-timeline.txt` |
+| `14:16` | On-call sees elevated load balancer errors: `500`s on `/api/notes`, `504`s on `/api/search`. | `chat-timeline.txt` |
+| `14:19` | DB CPU looks normal, but every connection in the app's pool is busy and queries wait. | `chat-timeline.txt` |
+| `14:22` | Team checks hosting provider status page to rule out DB host outage. | `chat-timeline.txt` |
+| `14:27` | Hosting provider status page confirmed clean. | `chat-timeline.txt` |
+| `14:31` | Support reports **41 tickets**; minute p95 hits `10,000 ms` (`504` timeouts). | `chat-timeline.txt`, `access.log` |
+| `14:32` | On-call approves public status page notice. | `chat-timeline.txt` |
+| `14:33` | Release details confirmed in chat: `v2.4.0` cut pool `20 → 5` and search is slow for large note sets. | `chat-timeline.txt`, `deploy-history.csv` |
+| `14:36` | On-call correlates `5–10 s` searches holding connections across the small pool. | `chat-timeline.txt`, `access.log` |
+| `14:38` | Decision made to roll back to `v2.3.2` immediately and investigate afterwards. | `chat-timeline.txt` |
+| `14:41` | Rollback `v2.4.0 → v2.3.2` starts. Brief `502` on `/api/notes/ID` (`14:41:32`). | `deploy-history.csv`, `chat-timeline.txt`, `access.log` |
+| `14:42–14:43` | Four brief `502`s (`6–20 ms`) on `/login` and `/api/search` during restart. | `access.log` |
+| `14:44` | Rollback finishes; `v2.3.2` live on both servers. | `chat-timeline.txt` |
+| `14:45` | Final incident error (`500`, `2,975 ms`) on `/api/notes` at `14:45:49`. | `access.log` |
+| `14:46` | Errors drop to **`0.0%`**, p95 returns to `213.1 ms`. **Users stop seeing errors.** | `access.log` |
+| `14:47` | On-call confirms normal error rate and begins 15-min watch window. | `chat-timeline.txt` |
+| `14:52` | Support confirms new tickets stopped; updates status page. | `chat-timeline.txt` |
+| `15:05` | Incident closed; follow-up review scheduled; `v2.4.0` placed on hold. | `chat-timeline.txt` |
 
 ---
 
 ## 4. Trigger and root cause
 
-| Item | Entry |
+```mermaid
+flowchart TD
+    T["Trigger: v2.4.0 deployed (13:58)"] --> C1["New note-text search\n(5-10 s slow queries)"]
+    T --> C2["DB pool cut from 20 to 5"]
+    C1 --> E["All 5 DB connections held"]
+    C2 --> E
+    E --> S1["/api/search hits 10 s LB timeout (504)"]
+    E --> S2["/api/notes, /api/notes/ID, /login\nfail at ~3 s pool wait (500)"]
+    H["/health skips DB check"] --> B["Uptime monitor stays 200 OK\nNo alert fires"]
+```
+
+| Item | Detail |
 | --- | --- |
-| **Trigger: what changed** | Deployment of release **`v2.4.0`** at `13:58` IST (`deploy-history.csv`), which bundled two unrelated changes: (1) a new search across note text, and (2) reducing the database connection pool size from **20 to 5** to save memory. |
-| **Root cause: why that change hurt users, with the evidence** | The new search query held database connections for 5–10 seconds (median `/api/search` jumped from `140.5 ms` to `5,521.0 ms`; 11 requests hit the `10,000 ms` load balancer `504` timeout). Because `v2.4.0` also reduced the pool from 20 to 5 connections, a few concurrent searches exhausted all available connections. Every other database-backed endpoint (`/api/notes`, `/api/notes/ID`, `/login`) queued for a connection, hit the app's ~3-second wait timeout (299 of 300 `500`s fell between `2,901 ms` and `3,199 ms`), and returned HTTP `500`. Non-DB routes (`/`, `/static/*`, `/favicon.ico`, `/health`) continued returning `200`/`304` in `3–46 ms`. |
-| **Contributing factors** | 1. **Shallow health check:** `/health` did not check database pool availability or run a query, so the uptime monitor reported 100% green (`200`, max `4 ms`) throughout the entire outage.<br>2. **No symptom-based alerting:** Detection depended on users filing support tickets (`14:09`–`14:11`) rather than automated error-rate or p95 latency alerts.<br>3. **Bundled changes:** Shipping a new query and a DB pool reduction in the same release amplified the failure and delayed isolation.<br>4. **No explicit rollback threshold:** On-call waited until `14:38` (24 min after engaging) to decide on rollback, while confirming DB host health and release notes. |
-| **Why it was not caught before the release** | The release process lacked both a realistic search performance test against a large dataset of notes and automated canary/synthetic checks on DB-backed API endpoints. Because `/health` returned `200` within `4 ms`, post-deploy checks reported the rollout as successful. |
+| **Trigger** *(what changed)* | Deployment of **`v2.4.0`** at `13:58` IST (`deploy-history.csv`), which bundled two unrelated changes: (1) new search across note text, and (2) reducing the DB connection pool from **20 to 5** to save memory. |
+| **Root cause** *(why it hurt users)* | Slow search queries held DB connections for `5–10 s` (median `/api/search` jumped `140.5 → 5,521.0 ms`; 11 requests hit the `10,000 ms` `504` limit). With only 5 connections available, a handful of concurrent searches saturated the pool. Other DB-backed endpoints (`/api/notes`, `/api/notes/ID`, `/login`) queued, hit the ~3 s wait timeout (`299/300` HTTP `500`s fell in `2,901–3,199 ms`), and failed. Non-DB routes (`/`, `/static/*`, `/favicon.ico`, `/health`) stayed healthy (`3–46 ms`). |
+| **Contributing factors** | 1. **Shallow `/health` check** — never acquired a DB connection.<br>2. **No symptom-based alerting** — relied on user tickets (`14:09–14:11`).<br>3. **Bundled changes** — search feature and pool reduction shipped together.<br>4. **No explicit rollback threshold** — decision took 24 min after on-call engaged. |
+| **Why not caught pre-release** | No CI/staging performance test checked `/api/search` against a large notes dataset, and post-deploy verification relied on `/health` returning `200` within `4 ms`. |
 
 ### Five Whys
 
-1. **Why did users see errors loading notes and signing in?** Because `/api/notes`, `/api/notes/ID`, and `/login` timed out waiting for a database connection and returned HTTP `500` after ~3 seconds.
-2. **Why were database connections unavailable?** Because all 5 connections in the app's pool were occupied by slow `/api/search` queries taking 5–10 seconds each.
-3. **Why did only 5 concurrent searches exhaust the app?** Because `v2.4.0` reduced the connection pool from 20 to 5 while simultaneously introducing an unindexed/slow search across note text.
-4. **Why did both changes ship without catching the saturation?** Because two independent changes were bundled in one release without load/regression testing the new search query or monitoring pool saturation.
-5. **Why did the outage last 44 minutes before recovery?** Because there were no automated alerts on 5xx error rate or p95 latency, `/health` did not exercise the database, and there was no pre-agreed rollback trigger.
+1. **Why did users see errors loading notes and signing in?** `/api/notes`, `/api/notes/ID`, and `/login` timed out waiting for a DB connection and returned `500` after ~3 s.
+2. **Why were DB connections unavailable?** All 5 connections in the app's pool were occupied by slow `/api/search` queries taking `5–10 s`.
+3. **Why did ~5 concurrent searches exhaust the app?** `v2.4.0` cut the pool from 20 to 5 while adding an unoptimized text search across notes.
+4. **Why did both changes ship together without catching saturation?** Feature and infrastructure changes were bundled in one release with no large-dataset search test or pool-saturation metric.
+5. **Why did the outage last 44 minutes?** There were no error-rate or p95 latency alerts, `/health` bypassed the database, and there was no pre-agreed rollback rule.
 
 ---
 
 ## 5. Detection
 
-| Item | Entry |
+| Item | Detail |
 | --- | --- |
-| **How the team found out** | Users experienced failures first (`14:02` latency spike, `14:04` first `500`), and filed support tickets. The **support bot** alerted `#notes-app-ops` at **`14:09` IST** (3 tickets in 5 minutes). Support escalated at `14:11`, and on-call engaged at `14:14`, confirming elevated `500`/`504` rates at `14:16`. No monitoring alert fired. |
-| **What the uptime monitor saw, and why** | Over the full 24-hour day, monitor `192.0.2.10` sent **2,880** requests to `/health` (every 30 seconds): **2,880 HTTP `200`**, **0 errors**, median **`3.0 ms`**, slowest **`4 ms`**. During the `14:02`–`14:46` incident window, it sent **88** requests: **88 HTTP `200`**, **0 errors**, max **`4 ms`**. Because `/health` only checked process liveness and never acquired a database connection or ran a search/notes query, it was completely blind to database pool exhaustion. |
+| **How the team found out** | No automated alert fired. Users filed support tickets after `14:02–14:04`, the **support bot** alerted `#notes-app-ops` at **`14:09` IST** (3 tickets in 5 min), support escalated at `14:11`, and on-call engaged at `14:14` (`14:16` LB check confirmed `500`/`504` spike). |
+| **What the uptime monitor saw** | Over 24 hours, `192.0.2.10` sent **`2,880`** `/health` checks (every 30 s): **`2,880` HTTP `200`**, **`0` errors**, median **`3.0 ms`**, max **`4 ms`**. During the `14:02–14:46` outage: **`88` requests**, all **`200`**, max **`4 ms`**. |
+| **Why it missed the outage** | `/health` only checked process liveness and never acquired a DB connection or executed a query, leaving it blind to pool exhaustion. |
 
 ---
 
 ## 6. What went well
 
-- **Fast rollback execution:** Once the rollback decision was made at `14:38` IST, rollback started at `14:41`, finished at `14:44`, and errors cleared completely by `14:46` (8 minutes decision-to-recovery).
-- **Previous known-good version was ready:** `v2.3.2` was still available for clean rollback (`deploy-history.csv`).
-- **Clear incident communication:** `#notes-app-ops` documented checks, ticket volume (41 tickets by `14:31`), status page update (`14:32`), rollback timestamps, and recovery verification (`14:47`–`14:52`).
-- **Support escalation worked:** Automated ticket grouping caught the spike at `14:09` and flagged the team within 7 minutes of first user impact.
+- **Fast rollback execution:** `14:38` decision → `14:41` start → `14:44` complete → `14:46` recovery (**8 min** decision-to-recovery).
+- **Known-good version ready:** `v2.3.2` remained cleanly deployable for rollback (`deploy-history.csv`).
+- **Clear incident communication:** `#notes-app-ops` tracked checks, ticket volume (41 by `14:31`), status page update (`14:32`), and recovery verification (`14:47–14:52`).
+- **Support bot grouping:** Flagged the spike at `14:09`, 7 minutes after first user impact.
 
 ## 7. What went badly
 
-- **No automated symptom alerts:** The team relied on support tickets and manual dashboard checks instead of alerting on 5xx error rate or p95 latency.
-- **Misleading health check:** `/health` stayed green (`200`, ≤4 ms) throughout a 36.9% error-rate outage because it did not check database pool health.
-- **Two risky changes bundled in one release:** New search logic and a 75% reduction in database pool size (20 → 5) shipped together in `v2.4.0`.
-- **Delayed rollback decision:** Rollback was decided 36 minutes after first user impact (`14:02` → `14:38`), despite clear `500`/`504` spikes at `14:16`.
+- **No automated symptom alerts:** Detection depended on user tickets and manual dashboard inspection.
+- **Misleading health check:** `/health` remained `200` (`≤4 ms`) throughout a 36.9% error-rate outage.
+- **Bundled release changes:** New search logic and a 75% DB pool cut (`20 → 5`) shipped together.
+- **Delayed rollback decision:** Rollback was decided 36 min after first impact (`14:02 → 14:38`), despite clear `500`/`504` evidence at `14:16`.
 
 ## 8. Where we got lucky
 
-- **Non-DB routes stayed healthy:** Static assets (`/static/app.js`, `/static/style.css`), `/`, and `/favicon.ico` kept serving `200`/`304` cleanly, avoiding a complete black-out.
-- **Incident happened during working hours:** On-call, support, and the release author were all online in `#notes-app-ops` during the afternoon (`14:00`–`15:00` IST).
-- **Database host remained healthy:** DB CPU stayed normal (`chat-timeline.txt` `14:19`), so there was no data corruption or permanent failure — rolling back restored service immediately.
+- **Non-DB routes stayed up:** `/`, `/static/app.js`, `/static/style.css`, and `/favicon.ico` kept returning `200`/`304`.
+- **Business-hours incident:** On-call, support, and the release author were online during `14:00–15:00` IST.
+- **Healthy database host:** DB CPU remained normal (`chat-timeline.txt` `14:19`); rolling back restored service with no data loss.
 
 ---
 
 ## 9. Action items
 
-| Action | Type | Owner | By |
-| --- | --- | --- | --- |
-| Separate application features and infrastructure/config changes into distinct releases (do not bundle search changes with DB pool tuning). | prevent | Release engineering / Rohan | 20 Nov 2026 |
-| Add an automated regression and performance test for `/api/search` using a large notes dataset in CI/staging, verifying p95 < 500 ms before release. | prevent | Backend team / Rohan | 20 Nov 2026 |
-| Restore DB connection pool to 20 (or benchmark minimum safe size with query timeouts) and add a statement timeout on `/api/search` so slow queries cannot hold connections indefinitely. | prevent | Backend team / Meera | 18 Nov 2026 |
-| Add automated symptom-based alerts for 5xx error rate and p95 latency (Rules 1 and 2 below) routing to `#notes-app-ops` on-call paging. | detect | On-call / SRE / Meera | 19 Nov 2026 |
-| Expose database pool utilization (active, idle, waiting connections) as a metric and add a `/ready` check that verifies DB connectivity within a short timeout. | detect | Backend & SRE / Kunal | 25 Nov 2026 |
-| Document an explicit rollback rule (e.g., roll back immediately if a recent deploy coincides with >5% 5xx for 5 minutes) and rehearse the rollback runbook. | respond | On-call / Meera | 24 Nov 2026 |
-| Establish a status-page trigger: post an initial customer update within 10 minutes of the first confirmed incident alert or support ticket spike. | respond | Support / Aditi | 27 Nov 2026 |
+| # | Action | Type | Owner | By |
+| :---: | --- | :---: | --- | :---: |
+| 1 | Restore DB connection pool to `20` (or benchmark safe minimum) and add a statement timeout on `/api/search` so slow queries cannot hold connections indefinitely. | `prevent` | Backend / Meera | 18 Nov 2026 |
+| 2 | Add automated regression and load tests for `/api/search` against a large notes dataset in CI/staging, gating releases on `p95 < 500 ms`. | `prevent` | Backend / Rohan | 20 Nov 2026 |
+| 3 | Separate application features and DB/infra configuration changes into independent releases so each can roll back on its own. | `prevent` | Release eng / Rohan | 20 Nov 2026 |
+| 4 | Deploy symptom-based alert Rules 1 and 2 (below), routing pages to `#notes-app-ops`. | `detect` | On-call & SRE / Meera | 19 Nov 2026 |
+| 5 | Expose DB pool utilization metrics (active/idle/waiting) and add a `/ready` check that validates DB connectivity within a short timeout. | `detect` | Backend & SRE / Kunal | 25 Nov 2026 |
+| 6 | Document an explicit rollback threshold (e.g. `>5%` 5xx for 5 min post-deploy) and rehearse the rollback runbook. | `respond` | On-call / Meera | 24 Nov 2026 |
+| 7 | Set a status-page trigger: publish an initial update within 10 min of the first confirmed alert or ticket spike. | `respond` | Support / Aditi | 27 Nov 2026 |
 
 ---
 
 ## 10. Alert rules
 
-Both rules were tested against the full 24-hour user log (`14,639` requests, uptime monitor excluded) in [`log_analysis.py`](log_analysis.py).
+Tested across the full 24-hour user log (`14,639` requests, monitor `192.0.2.10` excluded) in [`log_analysis.py`](log_analysis.py).
 
-| Rule | Measures, threshold and window | Would have fired at | Fires before 13:58? | Sent to |
-| --- | --- | --- | --- | --- |
-| **1** | **5xx error rate > 5%** over a **rolling 5-minute window**, with **≥ 30 requests** in the window (prevents quiet nighttime noise such as 1 error in 4 requests at `01:45` IST). | **`14:07` IST** (last fired `14:49` IST; 43 min active). **2 min before** support bot (`14:09`), **7 min before** on-call engaged (`14:14`). | **No** (`None` before `13:58`, `None` after `14:55`). Zero false positives. | On-call engineer (`#notes-app-ops` paging) |
-| **2** | **1-minute p95 response time > 1,000 ms**, held for **3 consecutive minutes** (`held_for`). | **`14:04` IST** (last fired `14:45` IST; 42 min active). **5 min before** support bot (`14:09`), **10 min before** on-call engaged (`14:14`). | **No** (`None` before `13:58`, `None` after `14:55`). Max p95 outside incident is `811.6 ms` at `06:43`. Zero false positives. | On-call engineer (`#notes-app-ops` paging) |
+| Rule | Condition (Signal, Threshold & Window) | First Fire | Earlier Than Team? | False Positives? | Sent To |
+| :---: | --- | :---: | --- | :---: | --- |
+| **1** | **5xx error rate `> 5%`** over a **5-min rolling window**, with **`≥ 30` requests** *(filters quiet night blips like 1/4 errors at `01:45`)* | **`14:07` IST** *(last: `14:49`, 43 min active)* | **2 min** before bot (`14:09`) · **7 min** before on-call (`14:14`) | **No** (`None` before `13:58` & after `14:55`) | On-call (`#notes-app-ops`) |
+| **2** | **1-min p95 latency `> 1,000 ms`**, held for **3 consecutive minutes** (`held_for`) | **`14:04` IST** *(last: `14:45`, 42 min active)* | **5 min** before bot (`14:09`) · **10 min** before on-call (`14:14`) | **No** (max non-incident p95: `811.6 ms` at `06:43`) | On-call (`#notes-app-ops`) |
 
 ---
 
 ## 11. Evidence
 
-| Item | Entry |
+| Artifact | Location |
 | --- | --- |
-| **Charts** | [`chart-day.png`](chart-day.png) (full 24-hour day, IST, monitor excluded) and [`chart-incident.png`](chart-incident.png) (`13:30`–`15:30` IST zoom with `v2.4.0` and `v2.3.2` deploy markers) |
-| **Analysis** | [`log_analysis.py`](log_analysis.py), [`requirements.txt`](requirements.txt), and reproduction guide in [`README.md`](README.md) |
-| **Primary sources (supplied separately in Task 7 kit)** | `incident-pack/access.log` (17,519 lines, 0 unreadable), `incident-pack/deploy-history.csv`, `incident-pack/chat-timeline.txt`, `incident-pack/README.txt` |
+| **Charts** | [`chart-day.png`](chart-day.png) (full day, IST, monitor excluded) · [`chart-incident.png`](chart-incident.png) (`13:30–15:30` IST with deploy markers) |
+| **Reproducible analysis** | [`log_analysis.py`](log_analysis.py) · [`requirements.txt`](requirements.txt) · [`README.md`](README.md) |
+| **Primary sources (Task 7 kit)** | `incident-pack/access.log` (17,519 lines, 0 unreadable), `incident-pack/deploy-history.csv`, `incident-pack/chat-timeline.txt`, `incident-pack/README.txt` |
 
-### Daily traffic, errors and p95 latency (monitor excluded)
+### Full-Day Traffic, Errors & p95 Latency (IST, Monitor Excluded)
 
 ![Full day chart](chart-day.png)
 
-### Incident window (`13:30`–`15:30` IST) with deploy markers
+### Incident Window (`13:30–15:30` IST) with Deploy Markers
 
 ![Incident window chart](chart-incident.png)
