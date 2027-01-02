@@ -1,0 +1,15 @@
+# A tiny pod that asks the notes-app Service for /version once a second.
+# Keep this file next to the k8s folder, not inside it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: watcher
+spec:
+  restartPolicy: Never
+  containers:
+    - name: watcher
+      image: busybox:1.37
+      command:
+        - sh
+        - -c
+        - while sleep 1; do wget -qO- http://notes-app/version; done
